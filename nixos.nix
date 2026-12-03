@@ -20,8 +20,8 @@ in
       default = [ ];
       description = ''
         Users whose drive is mounted when they log in. A user's drive starts
-        once they've created it (`din-drive init`); until then the service
-        exits without retrying.
+        once they've created it and logged din-drive in to their signer
+        (`din-drive init`); until then the service exits without retrying.
       '';
     };
 
@@ -43,8 +43,9 @@ in
         ExecStart = "${cfg.package}/bin/din-drive mount %h/${cfg.mountpoint}";
         # fusermount3 is a setuid wrapper.
         Environment = [ "PATH=/run/wrappers/bin" ];
-        # Signer locked or offline: try again. No drive yet (3): wait to be
-        # restarted once there is one.
+        # Signer locked or offline: try again. No drive yet, or logging in to
+        # the signer needs the user (3): wait to be restarted once it's set up
+        # (`din-drive init`, which logs in).
         Restart = "on-failure";
         RestartSec = 15;
         RestartPreventExitStatus = 3;

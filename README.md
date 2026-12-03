@@ -34,8 +34,9 @@ din-drive empty-trash
 din-drive status
 ```
 
-`mount` never creates a drive: if the signer is locked or no relay answers, it
-fails and can be retried, and with no drive at all it exits with status 3.
+`mount` never creates a drive or picks an account: if the signer is locked or
+no relay answers, it fails and can be retried, and with no drive at all, or no
+login, it exits with status 3.
 
 ### On NixOS
 
@@ -62,12 +63,28 @@ While mounted, the drive answers JSON requests, one per line, at
 `{"result":…}` or `{"error":"…"}`. `din-drive status --json`, `trash`,
 `restore` and `empty-trash` go through it when the drive is running.
 
-### Keys
+### Keys and logging in
 
-Din Drive signs and decrypts through the NIP-5F signer socket that
-[nostrd](https://git.shakespeare.diy) provides (`$DIN_NOSTRD_SOCKET`, else
-`~/.local/share/nostr/signer.sock`), so it never holds your Nostr key. For
-testing, `--nsec-file` signs with a key from a file instead.
+Din Drive signs and decrypts through a NIP-5F signer socket, such as
+[nostrd](https://git.shakespeare.diy)'s (`$NOSTR_SIGNER_SOCKET`, else
+`~/.local/share/nostr/signer.sock`; `--signer` to choose), so it never holds
+your Nostr key. For testing, `--nsec-file` signs with a key from a file
+instead.
+
+`din-drive init` logs in to the signer, which asks you which account to give
+it. din-drive asks with it to sign the drive's kinds (30440, 30441, 30442,
+1440, and 24242 for Blossom) and to NIP-44 encrypt and decrypt without asking
+each time; the signer and you decide. The account you pick is the drive's: it's saved, with the client secret
+the signer may give, in `~/.local/share/din-drive/login.json` (readable only
+by you), named in every request, and the secret is sent each time din-drive
+connects. Every other command, and the service, uses the saved login: it
+checks it with `ping`, which never asks, and logs in again only if the signer
+has forgotten it, accepting only the drive's account. Running `init` again is
+how to switch the drive to another account (it logs out of the old one).
+
+When logging in needs you (nothing is set up, the login was declined, or the
+signer gave another account), commands fail with status 3, as with no drive,
+so the service waits to be set up again rather than asking over and over.
 
 ### Relays and servers
 
@@ -139,6 +156,10 @@ cargo test       # unit tests, two-device sync, and a real FUSE mount
 
 The tests run a relay and a Blossom server in-process. The FUSE test needs
 `/dev/fuse` and `fusermount3`, and is skipped without them.
+
+The signer tests run against a fake NIP-5F signer that checks the protocol.
+`DIN_DRIVE_TEST_SIGNER=<socket> cargo test -- --ignored` runs a drive against
+a real one, such as `nostrd serve --socket <socket>`.
 
 ## License
 

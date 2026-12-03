@@ -5,7 +5,7 @@ use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 use din_drive::drive::{Drive, Kind2, Options};
 use din_drive::keys::ROOT;
-use din_drive::signer::{Nostrd, Signer, default_socket};
+use din_drive::signer::{LoginError, Nostrd, Signer, default_socket};
 use din_drive::{DEFAULT_SERVERS, Result, control, relays};
 use nostr::prelude::{Keys, ToBech32};
 use serde::Deserialize;
@@ -26,7 +26,7 @@ struct Cli {
     /// Sign with the key in this file instead of the nostrd signer.
     #[arg(long, global = true, env = "DIN_DRIVE_NSEC_FILE")]
     nsec_file: Option<PathBuf>,
-    /// NIP-5F signer socket.
+    /// NIP-5F signer socket. Default: $NOSTR_SIGNER_SOCKET, else ~/.local/share/nostr/signer.sock.
     #[arg(long, global = true)]
     signer: Option<PathBuf>,
     /// Where local state and the cache live.
@@ -38,7 +38,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Create your drive, or find the one you already have.
+    /// Log in to the signer (it asks which account), then create that account's drive or find it.
     Init,
     /// Mount the drive and keep it in sync until stopped.
     Mount {
@@ -93,18 +93,33 @@ fn load_config() -> Result<Config> {
 
 async fn open(cli: &Cli, create: bool) -> Result<(Arc<Drive>, Config)> {
     let config = load_config()?;
+    let state_root = match &cli.state_dir {
+        Some(p) => p.clone(),
+        None => dirs::data_dir().context("no data directory")?.join("din-drive"),
+    };
     let signer = match &cli.nsec_file {
         Some(path) => {
             let nsec =
                 std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
             Signer::Local(Keys::parse(nsec.trim())?)
         }
-        None => Signer::Nostrd(Nostrd::new(cli.signer.clone().unwrap_or_else(default_socket))),
+        None => {
+            let nostrd = Nostrd::new(
+                cli.signer.clone().unwrap_or_else(default_socket),
+                state_root.clone(),
+            );
+            // Setting up is where the account is chosen: log in, which asks
+            // the user. Everything else uses the saved login.
+            if create {
+                nostrd.login().await.context("logging in to the signer")?;
+            }
+            Signer::Nostrd(nostrd)
+        }
     };
     let pubkey = signer
         .public_key()
         .await
-        .context("no signer available (is nostrd running?)")?;
+        .context("signing in (is nostrd running?)")?;
 
     let mut relays = if cli.relays.is_empty() {
         config.relays.clone()
@@ -134,10 +149,6 @@ async fn open(cli: &Cli, create: bool) -> Result<(Arc<Drive>, Config)> {
             };
         }
     }
-    let state_root = match &cli.state_dir {
-        Some(p) => p.clone(),
-        None => dirs::data_dir().context("no data directory")?.join("din-drive"),
-    };
     let opts = Options {
         relays,
         servers,
@@ -164,12 +175,13 @@ fn split(path: &str) -> (String, String) {
 async fn main() {
     if let Err(e) = run().await {
         eprintln!("din-drive: {e:#}");
-        // 3: there's no drive yet, so retrying won't help (systemd stops).
-        let no_drive = matches!(
+        // 3: there's no drive yet, or logging in needs the user, so retrying
+        // won't help (systemd stops until it's set up again).
+        let needs_user = matches!(
             e.downcast_ref::<din_drive::drive::Error>(),
             Some(din_drive::drive::Error::NoDrive)
-        );
-        std::process::exit(if no_drive { 3 } else { 1 });
+        ) || e.downcast_ref::<LoginError>().is_some();
+        std::process::exit(if needs_user { 3 } else { 1 });
     }
 }
 
